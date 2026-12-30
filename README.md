@@ -26,7 +26,7 @@ Das Sprachmodell wird nicht verändert. Der Chatbot lernt über seine Wissensbas
    aufgenommen, ideal für Fehlerlisten mit Spalten wie Meldung, Ursache, Lösung. Eine Datei mit gleichem
    Namen ersetzt die ältere Fassung.
 2. **FAQ-Einträge pflegen** (Bereich „FAQ-Einträge“): geprüfte Antworten des Fachteams, auf Wunsch mit
-   Fehlernummern. Sie haben bei der Suche Vorrang vor Dokumenten.
+   Fehlernummern, Screenshots, Videos, Dateien und Links. Sie haben bei der Suche Vorrang vor Dokumenten.
 3. **Offene Fragen abarbeiten** (Bereich „Offene Fragen“): Dort landet jede Frage, zu der nichts gefunden
    wurde oder deren Antwort ein Anwender als nicht hilfreich bewertet hat. Ein Klick macht daraus einen
    FAQ-Eintrag.
@@ -34,6 +34,42 @@ Das Sprachmodell wird nicht verändert. Der Chatbot lernt über seine Wissensbas
 Zu jeder Frage sucht der Chatbot die passendsten Abschnitte (Volltextsuche, Fehlernummern werden in jeder
 Schreibweise erkannt) und gibt nur diese dem Sprachmodell mit dem Auftrag, ausschließlich daraus zu antworten
 und die Quelle zu nennen. Findet die Suche nichts, antwortet der Chatbot ohne Modell mit „nichts gefunden“.
+
+## Antworten mit Screenshots, Videos und Unterlagen
+
+Zu jedem FAQ-Eintrag lassen sich Anhänge hinterlegen: Bilder (`.png .jpg .gif .webp`), Videos
+(`.mp4 .webm .mov`), Dateien (PDF, Office, ZIP) und Links. Beispiel „Wie erstelle ich einen Prüfplan?“:
+Eintrag anlegen, das vorab aufgenommene Video und die Screenshots anhängen, den Link zur Seite im
+SAP Help Portal als „Offizielle SAP-Anleitung“ hinzufügen. Fragt ein Anwender danach, zeigt der Chatbot
+
+1. die Antwort in Textform, gegliedert in **Offizielle SAP-Anleitung** und **Unsere Anleitung**, sobald beide
+   Arten von Quellen vorliegen,
+2. den Link zur offiziellen SAP-Anleitung,
+3. **Unsere Screenshots** zum Vergrößern,
+4. **Unsere Videos** zum Abspielen direkt im Chat,
+5. weitere Unterlagen zum Herunterladen.
+
+Die Abschnitte 2 bis 5 setzt die Oberfläche selbst aus den Anhängen zusammen; sie hängen nicht vom
+Sprachmodell ab. Die Dateien liegen auf dem eigenen Server (`/data/medien`) und werden nur an angemeldete
+Anwender ausgeliefert. Für Videos empfiehlt sich MP4 (H.264), das spielt jeder Browser ab.
+
+## Offizielle SAP-Dokumentation
+
+Dokumente lassen sich beim Hochladen als „Offizielle SAP-Dokumentation“ kennzeichnen, auf Wunsch mit Link
+zum Original. Der Chatbot hält sie in der Antwort von den eigenen Quellen getrennt.
+
+**Die Texte aus dem SAP Help Portal sind nicht im Paket enthalten und werden auch nicht automatisch
+abgerufen.** Sie sind urheberrechtlich geschützt. Die
+[Nutzungsbedingungen der SAP-Websites](https://www.sap.com/about/legal/terms-of-use.html) erlauben das
+Herunterladen zum Ansehen und Drucken, nicht aber das Einstellen in ein Computernetz; SAP-Kunden dürfen
+SAP-Material laut der [Copyright-Seite](https://www.sap.com/about/legal/copyright.html) im Rahmen ihres
+Lizenzvertrags nutzen. Zwei Wege:
+
+- **Nur verlinken** (ohne Rechtefrage): je Thema den Link zur Seite im SAP Help Portal als Anhang
+  „Offizielle SAP-Anleitung“ hinterlegen. Der Anwender öffnet das Original bei SAP.
+- **Text aufnehmen** (nur mit Erlaubnis aus eurem SAP-Vertrag, vorher mit dem SAP-Ansprechpartner klären):
+  die Anleitungen im SAP Help Portal als PDF herunterladen und unter „Dokumente“ mit der Art
+  „Offizielle SAP-Dokumentation“ hochladen.
 
 ## Ausprobieren ohne Docker
 
@@ -92,7 +128,8 @@ und haben sich 2026 geändert:
 | `AWS_REGION`, `BEDROCK_MODEL_ID` | Bedrock. |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL` | Anthropic. |
 | `CHAT_LOG` | `an` (Standard) speichert Fragen und Antworten für „Offene Fragen“; `aus` speichert nichts. |
-| `MAX_UPLOAD_MB` | Größte Datei beim Hochladen, Standard 25. |
+| `MAX_UPLOAD_MB` | Größte Datei beim Hochladen von Dokumenten, Standard 25. |
+| `MAX_MEDIA_MB` | Größte Datei bei Anhängen wie Videos, Standard 500. |
 | `DATA_DIR` | Ablageort der Datenbank, im Container `/data`. |
 
 Der Bereich „System“ in der Oberfläche zeigt, welches Modell antwortet und wohin Daten fließen, und
@@ -109,12 +146,14 @@ Vor dem echten Betrieb noch zu erledigen:
 - **HTTPS** davorschalten (Firmen-Proxy oder Zertifikat im Eingang). Ohne HTTPS gehen Kennwörter unverschlüsselt durchs Netz.
 - **Anmeldung:** Es gibt ein gemeinsames Kennwort je Rolle, keine einzelnen Benutzer und kein Single Sign-on.
 - **Rechte:** Jeder angemeldete Anwender kann auf alle Dokumente Fragen stellen. Rechte je Dokument gibt es nicht.
-- **Ablage:** Die Datenbank liegt unverschlüsselt im Volume `wissen`. Festplatte verschlüsseln und das Volume sichern.
+- **Ablage:** Datenbank und Anhänge liegen unverschlüsselt im Volume `wissen`. Festplatte verschlüsseln und das Volume sichern.
 
 ## Grenzen
 
 - Die Suche ist eine Stichwortsuche mit einfacher Wortstamm-Erkennung. Sie findet, was wörtlich oder ähnlich
   im Dokument steht, keine Umschreibungen mit ganz anderen Wörtern.
+- Was in Screenshots und Videos zu sehen oder zu hören ist, durchsucht der Chatbot nicht. Gefunden werden
+  sie über Frage, Antworttext und Titel des FAQ-Eintrags und der Anhänge.
 - Gescannte PDFs ohne Textebene werden nicht gelesen (keine Texterkennung). PowerPoint und altes `.doc` fehlen.
 - Die Antwortqualität hängt am Modell. Kleine lokale Modelle halten sich schlechter an „nur aus den Quellen“.
 
@@ -125,7 +164,7 @@ pip install -r requirements-dev.txt
 python -m pytest tests -q
 ```
 
-Die Tests prüfen Textgewinnung, Suche, Zugang, Pflege der Wissensbasis und die Anbindung der Modelle gegen
+Die Tests prüfen Textgewinnung, Suche, Zugang, Pflege der Wissensbasis, Anhänge und die Anbindung der Modelle gegen
 **nachgebaute** Modell-Server (`tests/fake_modell.py`). Mit einem echten lokalen Modell, mit Claude über
 Anthropic oder Bedrock und in Docker ist die Anwendung noch nicht gelaufen.
 
@@ -136,6 +175,6 @@ app/main.py      Webdienst: Chat, Anmeldung, Pflege der Wissensbasis
 app/wissen.py    Ablage (SQLite), Text aus Dateien, Suche
 app/modell.py    Anbindung der Sprachmodelle
 app/static/      Oberfläche (eine Seite, keine fremden Bibliotheken)
-beispiele/       frei erfundene Beispieldokumente
+beispiele/       frei erfundene Beispieldokumente, darunter ein Platzhalter für die SAP-Quelle
 tests/           Tests und nachgebaute Modell-Server
 ```

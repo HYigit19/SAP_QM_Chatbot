@@ -1,6 +1,7 @@
 """Tests: python -m pytest tests -q"""
 import io
 import json
+import re
 import sys
 import types
 from pathlib import Path
@@ -38,7 +39,7 @@ def admin(client):
 
 
 def load_examples(client):
-    files = [("files", (p.name, p.read_bytes())) for p in sorted(BEISPIELE.iterdir()) if p.name != "LIESMICH.md"]
+    files = [("files", (p.name, p.read_bytes())) for p in sorted(BEISPIELE.iterdir()) if p.is_file() and p.name != "LIESMICH.md"]
     rows = client.post("/api/admin/docs", files=files, data={"category": "Beispiel"}).json()
     assert [r["status"] for r in rows] == ["neu"] * 3, rows
 
@@ -53,7 +54,8 @@ def ask(client, question, history=None):
             text += event["t"]
         elif event["type"] == "replace":
             text = event["t"]
-    return {"text": text, "sources": events[0]["sources"], "done": events[-1],
+    last = [e for e in events if e["type"] == "sources"][-1]
+    return {"text": text, "sources": last["sources"], "media": last["media"], "done": events[-1],
             "notice": next((e["t"] for e in events if e["type"] == "notice"), None)}
 
 
@@ -110,7 +112,7 @@ def test_dateitypen_lesen():
 def test_suche(tmp_path):
     store = Store(str(tmp_path / "w.db"))
     for path in BEISPIELE.iterdir():
-        if path.name != "LIESMICH.md":
+        if path.is_file() and path.name != "LIESMICH.md":
             store.add_document(path.name, path.read_bytes())
     top = lambda q: (store.search(q) or [{"heading": None}])[0]["heading"]
     assert "ZQM Fehlermeldungen" in top("zqm012")
@@ -157,8 +159,10 @@ def test_seite_laedt_nichts_von_aussen(tmp_path):
     page = client.get("/")
     assert page.status_code == 200 and "default-src 'self'" in page.headers["content-security-policy"]
     for name in ("index.html", "app.js", "app.css"):
-        source = client.get(f"/static/{name}").text
-        assert "http://" not in source.replace("http://www.w3.org", "") and "https://" not in source, name
+        source = client.get(f"/static/{name}").text          # keine fremden Skripte, Schriften, Bilder oder Aufrufe
+        for pattern in (r"(?:src|href)\s*=\s*.https?:", r"url\(\s*.?https?:", r"fetch\(\s*.https?:",
+                        r"@import", r"\bimport\s", r"<iframe", r"XMLHttpRequest", r"WebSocket", r"sendBeacon"):
+            assert not re.search(pattern, source), (name, pattern)
 
 
 def test_dokumente_pflegen(tmp_path):
@@ -210,6 +214,95 @@ def test_ohne_protokoll_wird_nichts_gespeichert(tmp_path):
     assert result["done"]["id"] is None and "vorgemerkt" not in ask(client, "ZQM 099")["text"]
     assert client.get("/api/admin/status").json()["counts"]["questions"] == 0
     assert client.post("/api/feedback", json={"id": 1, "rating": 1}).status_code == 409
+
+
+# ---------------------------------------------------------------- Anhänge und offizielle SAP-Dokumentation
+
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8ffffff7f0009fb03fd2a86e38a0000000049454e44ae426082")   # 1 x 1 Pixel
+SAP_DOC = BEISPIELE / "sap_offiziell" / "Platzhalter_Pruefplan_anlegen.md"
+
+
+def pruefplan_thema(client):
+    faq_id = client.post("/api/admin/faq", json={
+        "question": "Wie erstelle ich einen Prüfplan?",
+        "answer": "Bei uns immer mit Vorlage: Plangruppe ZVORLAGE kopieren, Stichprobenverfahren SP01 verwenden."}).json()["id"]
+    rows = client.post(f"/api/admin/faq/{faq_id}/medien", files=[
+        ("files", ("Pruefplan_Schritt_1.png", PNG)), ("files", ("Pruefplan_anlegen.mp4", b"\x00" * 5000)),
+        ("files", ("Checkliste.pdf", b"%PDF-1.4 test")), ("files", ("boese.svg", b"<svg onload='x()'/>")),
+        ("files", ("leer.png", b""))]).json()
+    assert [r["status"] for r in rows] == ["neu", "neu", "neu", "fehler", "fehler"]
+    assert client.post(f"/api/admin/faq/{faq_id}/links", json={
+        "title": "SAP Help: Prüfplan anlegen", "url": "https://help.sap.com/beispiel", "official": True}).status_code == 200
+    return faq_id
+
+
+def test_anhaenge(tmp_path):
+    client = admin(make(tmp_path))
+    faq_id = pruefplan_thema(client)
+    for bad in ("javascript:alert(1)", "ftp://x.y/z", "https://a b"):
+        assert client.post(f"/api/admin/faq/{faq_id}/links", json={"title": "Böse", "url": bad}).status_code == 422
+    assert client.post("/api/admin/faq/999/links", json={"title": "Titel", "url": "https://x.example"}).status_code == 404
+    assert client.post("/api/admin/faq/999/medien", files=[("files", ("a.png", PNG))]).status_code == 404
+    assert len(list((tmp_path / "medien").iterdir())) == 3            # nichts bleibt von abgelehnten Dateien liegen
+
+    result = ask(client, "Wie lege ich einen Prüfplan an?")
+    kinds = {m["kind"]: m for m in result["media"]}
+    assert set(kinds) == {"bild", "video", "datei", "sap"} and kinds["sap"]["href"] == "https://help.sap.com/beispiel"
+    assert "Vorlage" in result["text"]
+    assert ask(client, "Video Schritt Checkliste")["media"]            # Titel der Anhänge sind auffindbar
+
+    image = client.get(kinds["bild"]["href"].replace("api/", "/api/"))
+    assert image.content == PNG and image.headers["content-type"] == "image/png"
+    assert image.headers["content-disposition"].startswith("inline") and image.headers["x-content-type-options"] == "nosniff"
+    part = client.get(f"/api/media/{kinds['video']['id']}", headers={"Range": "bytes=100-199"})
+    assert part.status_code == 206 and len(part.content) == 100        # Vorspulen im Video
+    assert client.get(f"/api/media/{kinds['datei']['id']}").headers["content-disposition"].startswith("attachment")
+    assert client.get(f"/api/media/{kinds['sap']['id']}").status_code == 404   # Links haben keine Datei
+
+    assert client.delete(f"/api/admin/medien/{kinds['bild']['id']}").status_code == 200
+    assert len(list((tmp_path / "medien").iterdir())) == 2 and client.get(f"/api/media/{kinds['bild']['id']}").status_code == 404
+    assert len(client.get("/api/admin/faq").json()[0]["media"]) == 3
+    assert client.delete(f"/api/admin/faq/{faq_id}").status_code == 200
+    assert list((tmp_path / "medien").iterdir()) == [] and ask(client, "Wie lege ich einen Prüfplan an?")["media"] == []
+
+
+def test_anhaenge_nur_fuer_angemeldete(tmp_path):
+    client = admin(make(tmp_path, user_password="anwender-geheim"))
+    pruefplan_thema(client)
+    media_id = client.get("/api/admin/faq").json()[0]["media"][0]["id"]
+    client.post("/api/logout")
+    assert client.get(f"/api/media/{media_id}").status_code == 401
+    assert client.post("/api/admin/faq/1/medien", files=[("files", ("a.png", PNG))]).status_code == 403
+    client.post("/api/login", json={"password": "anwender-geheim"})
+    assert client.get(f"/api/media/{media_id}").status_code == 200
+    assert client.delete(f"/api/admin/medien/{media_id}").status_code == 403
+
+
+def test_offizielle_sap_quelle_und_gegliederte_antwort(tmp_path, fake):
+    client = admin(make(tmp_path))
+    assert client.post("/api/admin/docs", files=[("files", ("a.md", b"# A\n\nText"))],
+                       data={"origin": "sap", "url": "javascript:x"}).status_code == 422
+    row = client.post("/api/admin/docs", files=[("files", (SAP_DOC.name, SAP_DOC.read_bytes()))],
+                      data={"origin": "sap", "url": "https://help.sap.com/beispiel"}).json()[0]
+    assert row["status"] == "neu" and client.get("/api/admin/docs").json()[0]["origin"] == "sap"
+    only_sap = ask(client, "Wie erstelle ich einen Prüfplan?")
+    assert {s["kind"] for s in only_sap["sources"]} == {"sap"} and only_sap["sources"][0]["url"] == "https://help.sap.com/beispiel"
+
+    pruefplan_thema(client)
+    both = ask(client, "Wie erstelle ich einen Prüfplan?")             # ohne Sprachmodell
+    assert {s["kind"] for s in both["sources"]} == {"sap", "faq"} and len(both["media"]) == 4
+    sap_at, own_at = both["text"].index("**Offizielle SAP-Anleitung**"), both["text"].index("**Unsere Anleitung**")
+    assert sap_at < own_at and "QP01" in both["text"][sap_at:own_at] and "ZVORLAGE" in both["text"][own_at:]
+
+    model = ModelConfig(provider="lokal", local_url=f"{fake}/v1", local_model="test-modell")
+    client = admin(make(tmp_path, model=model))                         # dieselbe Wissensbasis, jetzt mit Modell
+    answer = ask(client, "Wie erstelle ich einen Prüfplan?")
+    prompt = fake_modell.Handler.calls[-1]["body"]["messages"]
+    assert "Offizielle SAP-Dokumentation: " in prompt[-1]["content"] and "Gepflegter FAQ-Eintrag: " in prompt[-1]["content"]
+    assert "ANHÄNGE: Screenshot „Pruefplan Schritt 1“; Video „Pruefplan anlegen“" in prompt[-1]["content"]
+    assert "**Offizielle SAP-Anleitung**" in prompt[0]["content"]
+    assert answer["text"].index("**Offizielle SAP-Anleitung**") < answer["text"].index("**Unsere Anleitung**")
+    assert "unter dieser Antwort" in answer["text"] and len(answer["media"]) == 4
 
 
 # ---------------------------------------------------------------- Sprachmodelle (nachgebaut)

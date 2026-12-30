@@ -13,11 +13,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def demo_answer(prompt: str) -> str:
     """Baut aus der ersten Quelle eine Antwort im geforderten Aufbau."""
-    first = re.search(r"\[1\][^\n]*\n(.+?)(?:\n\n\[2\]|\n\nFRAGE:)", prompt, re.S)
-    text = first.group(1).strip() if first else ""
+    blocks = re.findall(r"\[(\d+)\] ([^:\n]+): [^\n]*\n(.+?)(?=\n\n\[\d+\] |\n\nANHÄNGE:|\n\nFRAGE:)", prompt, re.S)
+    text = blocks[0][2].strip() if blocks else ""
     question = prompt.rsplit("FRAGE:", 1)[-1]
     if "Urlaub" in question and "Urlaub" not in prompt.rsplit("FRAGE:", 1)[0]:   # steht für: das Modell erkennt, dass die Quellen nicht passen
         return "KEINE_ANTWORT"
+    sap = next((b for b in blocks if b[1].startswith("Offizielle")), None)
+    own = next((b for b in blocks if not b[1].startswith("Offizielle")), None)
+    if sap and own:                 # beide Arten von Quellen: gegliederte Antwort
+        out = f"**Offizielle SAP-Anleitung**\n{sap[2].strip()[:600]} [{sap[0]}]\n\n**Unsere Anleitung**\n{own[2].strip()[:600]} [{own[0]}]"
+        if "ANHÄNGE:" in prompt:
+            out += "\n\nUnsere Screenshots und das Video dazu stehen unter dieser Antwort."
+        return out
     cause = re.search(r"Ursache: ([^|]+)", text)
     fix = re.search(r"Lösung: ([^|]+)", text)
     who = re.search(r"Ansprechpartner: ([^|\n]+)", text)

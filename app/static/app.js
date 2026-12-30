@@ -53,6 +53,7 @@ const EXAMPLES = ['ZQM 012', 'Warum bekomme ich die Meldung „Kein Prüfplan ge
 
 const fmtDate = (seconds) => new Date(seconds * 1000).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
 const fmtNum = (n) => Number(n).toLocaleString('de-DE');
+const fmtSize = (bytes) => bytes < 1048576 ? Math.max(1, Math.round(bytes / 1024)) + ' KB' : (bytes / 1048576).toLocaleString('de-DE', { maximumFractionDigits: 1 }) + ' MB';
 
 /* ------------------------------------------------------------------ Antworttext darstellen */
 
@@ -105,6 +106,32 @@ function renderText(target, text, onCite) {
   target.replaceChildren(...nodes);
 }
 
+const KIND = { faq: ['FAQ-Eintrag', ''], sap: ['SAP offiziell', 'good'], doc: ['Eigenes Dokument', ''] };
+const MEDIA_KIND = { bild: 'Screenshot', video: 'Video', datei: 'Datei', link: 'Link', sap: 'SAP-Hilfe' };
+const kindTag = (kind) => h('span', { class: 'tag ' + (KIND[kind] || KIND.doc)[1] }, (KIND[kind] || KIND.doc)[0]);
+const isWeb = (url) => /^https?:\/\//i.test(url || '');
+const outLink = (url, ...kids) => h('a', { class: 'out', href: url, target: '_blank', rel: 'noopener noreferrer' }, ...kids,
+  h('span', { class: 'sr' }, ' (öffnet in neuem Fenster)'));
+
+/* Anhänge unter einer Antwort: SAP-Anleitung, Screenshots, Videos, weitere Unterlagen */
+function mediaBlock(media) {
+  const of = (...kinds) => media.filter((m) => kinds.includes(m.kind) && (m.kind === 'bild' || m.kind === 'video' || m.kind === 'datei' || isWeb(m.href)));
+  const section = (title, items, body) => items.length ? h('section', { class: 'media-sec' }, h('h3', null, title), body) : null;
+  const sap = of('sap'), shots = of('bild'), videos = of('video'), rest = of('datei', 'link');
+  return h('div', { class: 'media' },
+    section('Offizielle SAP-Anleitung im SAP Help Portal', sap, h('ul', { class: 'links' }, sap.map((m) => h('li', null, outLink(m.href, m.title))))),
+    section('Unsere Screenshots', shots, h('div', { class: 'shots' }, shots.map((m) => h('button', { class: 'shot', type: 'button', title: 'Vergrößern',
+      onclick: () => openDialog(h('h2', null, m.title), h('img', { class: 'shot-full', src: m.href, alt: m.title }),
+        h('div', { class: 'dialog-actions' }, h('button', { class: 'btn', type: 'button', onclick: closeDialog }, 'Schließen'))) },
+      h('img', { src: m.href, alt: m.title, loading: 'lazy' }), h('span', null, m.title))))),
+    section('Unsere Videos', videos, h('div', { class: 'videos' }, videos.map((m) => h('figure', null,
+      h('video', { controls: true, preload: 'metadata', src: m.href }),
+      h('figcaption', null, m.title, ' · ', h('a', { href: m.href, download: true }, 'herunterladen')))))),
+    section('Weitere Unterlagen', rest, h('ul', { class: 'links' }, rest.map((m) => h('li', null,
+      m.kind === 'link' ? outLink(m.href, m.title) : h('a', { href: m.href, download: true }, m.title),
+      h('span', { class: 'tag' }, MEDIA_KIND[m.kind]))))));
+}
+
 /* ------------------------------------------------------------------ Fenster */
 
 function openDialog(...content) {
@@ -118,8 +145,9 @@ async function showSource(source) {
   let text = source.excerpt, title = source.title;
   try { const full = await api('source/' + source.id); text = full.text; title = full.heading; } catch (e) { /* Auszug zeigen */ }
   openDialog(
-    h('h2', null, title, h('span', { class: 'tag' }, source.kind === 'faq' ? 'FAQ-Eintrag' : 'Dokument')),
+    h('h2', null, title, kindTag(source.kind)),
     h('div', { class: 'source-text', tabindex: '0', text }),
+    isWeb(source.url) ? h('p', null, outLink(source.url, 'Original bei der Quelle öffnen')) : null,
     h('div', { class: 'dialog-actions' }, h('button', { class: 'btn', type: 'button', onclick: closeDialog }, 'Schließen')));
 }
 
@@ -191,10 +219,10 @@ async function ask(question) {
   $('messages').append(message);
   scrollDown();
 
-  let answer = '', sources = [], done = null;
+  let answer = '', sources = [], media = [], done = null;
   const onCite = (n) => { const source = sources.find((s) => s.n === n); if (source) showSource(source); };
   const handle = (event) => {
-    if (event.type === 'sources') sources = event.sources;
+    if (event.type === 'sources') { sources = event.sources; media = event.media || []; }
     else if (event.type === 'text') { answer += event.t; renderText(body, answer, onCite); }
     else if (event.type === 'replace') { answer = event.t; renderText(body, answer, onCite); }
     else if (event.type === 'notice') { notice.textContent = event.t; notice.hidden = false; }
@@ -224,12 +252,13 @@ async function ask(question) {
     state.history.push({ role: 'user', content: question }, { role: 'assistant', content: answer });
     const used = sources.filter((s) => answer.includes(`[${s.n}]`));
     const shown = used.length ? used : sources;
+    if (done && done.found && media.length) message.append(mediaBlock(media));
     if (done && done.found && shown.length) {
       message.append(h('details', { class: 'sources' },
         h('summary', null, shown.length === 1 ? '1 Quelle' : `${shown.length} Quellen`),
         shown.map((s) => h('button', { class: 'source', type: 'button', onclick: () => showSource(s) },
           h('span', { class: 'source-n' }, `[${s.n}]`),
-          h('span', { class: 'source-title' }, s.title, h('span', { class: 'tag' }, s.kind === 'faq' ? 'FAQ-Eintrag' : 'Dokument'))))));
+          h('span', { class: 'source-title' }, s.title, kindTag(s.kind))))));
     }
     if (done && done.id && done.found && state.feedback) message.append(ratingBar(done.id));
   } catch (error) {
@@ -286,11 +315,15 @@ async function viewDocs() {
   const result = h('div', { 'aria-live': 'polite' });
   const category = h('input', { type: 'text', id: 'cat', maxlength: '80', placeholder: 'z. B. Z-Programme, Fehlermeldungen, SAP Standard' });
   const picker = h('input', { type: 'file', id: 'files', multiple: true, accept: status.file_types.join(',') });
+  const origin = h('select', { id: 'origin' }, h('option', { value: 'eigen' }, 'Eigene Dokumentation'), h('option', { value: 'sap' }, 'Offizielle SAP-Dokumentation'));
+  const link = h('input', { type: 'text', id: 'doclink', maxlength: '1000', placeholder: 'https://help.sap.com/…' });
   const upload = async (files) => {
     if (!files.length) return;
     const form = new FormData();
     for (const file of files) form.append('files', file);
     form.append('category', category.value);
+    form.append('origin', origin.value);
+    form.append('url', link.value);
     result.replaceChildren(h('div', { class: 'msgline' }, `${files.length} Datei(en) werden eingelesen …`));
     try {
       const rows = await api('admin/docs', { method: 'POST', form });
@@ -312,14 +345,20 @@ async function viewDocs() {
     h('div', { class: 'card' }, h('h2', null, 'Dokumente hochladen'), drop,
       h('div', { class: 'row' },
         h('div', { class: 'field' }, h('label', { for: 'files' }, 'Dateien'), picker),
-        h('div', { class: 'field' }, h('label', { for: 'cat' }, 'Kategorie (freiwillig)'), category),
+        h('div', { class: 'field' }, h('label', { for: 'cat' }, 'Kategorie (freiwillig)'), category)),
+      h('div', { class: 'row' },
+        h('div', { class: 'field' }, h('label', { for: 'origin' }, 'Art der Quelle'), origin,
+          h('small', null, 'Offizielle SAP-Dokumentation erscheint in der Antwort als eigener Abschnitt. Nur hochladen, wenn euer SAP-Vertrag das erlaubt.')),
+        h('div', { class: 'field' }, h('label', { for: 'doclink' }, 'Link zum Original (freiwillig)'), link,
+          h('small', null, 'Wird bei der Quelle als „Original öffnen“ angeboten.')),
         h('div', { class: 'field' }, h('button', { class: 'btn primary', type: 'button', onclick: () => upload([...picker.files]) }, 'Hochladen'))),
       result),
     h('div', { class: 'card' }, h('h2', null, `In der Wissensbasis (${docs.length})`),
       docs.length ? h('div', { class: 'table-wrap' }, h('table', null,
-        h('thead', null, h('tr', null, ['Datei', 'Kategorie', 'Abschnitte', 'Zeichen', 'Hochgeladen', ''].map((t) => h('th', { scope: 'col' }, t)))),
+        h('thead', null, h('tr', null, ['Datei', 'Art', 'Kategorie', 'Abschnitte', 'Zeichen', 'Hochgeladen', ''].map((t) => h('th', { scope: 'col' }, t)))),
         h('tbody', null, docs.map((doc) => h('tr', null,
-          h('td', null, doc.filename), h('td', null, doc.category || '–'),
+          h('td', null, isWeb(doc.url) ? outLink(doc.url, doc.filename) : doc.filename),
+          h('td', null, kindTag(doc.origin === 'sap' ? 'sap' : 'doc')), h('td', null, doc.category || '–'),
           h('td', { class: 'num' }, fmtNum(doc.chunks)), h('td', { class: 'num' }, fmtNum(doc.chars)),
           h('td', null, fmtDate(doc.uploaded_at)),
           h('td', { class: 'actions' }, confirmButton('Löschen', async () => { await api('admin/docs/' + doc.id, { method: 'DELETE' }); await viewDocs(); })))))))
@@ -342,9 +381,13 @@ async function viewFaq() {
     const json = { question: question.value, answer: answer.value, codes: codes.value, category: category.value,
       from_message: preset ? preset.id : null };
     try {
-      if (editing) await api('admin/faq/' + editing.id, { method: 'PUT', json });
-      else await api('admin/faq', { method: 'POST', json });
-      reset();
+      if (editing) { await api('admin/faq/' + editing.id, { method: 'PUT', json }); reset(); }
+      else {            // neuer Eintrag: gleich zum Anhängen von Screenshots und Videos öffnen
+        const created = await api('admin/faq', { method: 'POST', json });
+        reset();
+        state.editFaq = created.id;
+        state.justCreated = true;
+      }
       await Promise.all([viewFaq(), refreshTabs()]);
     } catch (error) { message.textContent = error.message; }
   } },
@@ -356,16 +399,20 @@ async function viewFaq() {
       h('div', { class: 'field' }, h('label', { for: 'fc' }, 'Fehlernummern (freiwillig)'), codes),
       h('div', { class: 'field' }, h('label', { for: 'fk' }, 'Kategorie (freiwillig)'), category)),
     message,
+    editing && state.justCreated ? h('div', { class: 'msgline ok' }, 'Gespeichert. Jetzt lassen sich unten Screenshots, Videos und Links anhängen.') : null,
     h('div', { class: 'row' },
-      h('button', { class: 'btn primary', type: 'submit' }, 'Speichern'),
+      h('button', { class: 'btn primary', type: 'submit' }, editing ? 'Speichern und schließen' : 'Speichern'),
       (editing || preset) && h('button', { class: 'btn', type: 'button', onclick: () => { reset(); viewFaq(); } }, 'Abbrechen')));
+  state.justCreated = false;
   page('faq', 'FAQ-Einträge',
-    'Vom Fachteam geprüfte Antworten. Der Chatbot nutzt sie bevorzugt, zum Beispiel für häufige Fehlermeldungen.',
+    'Vom Fachteam geprüfte Antworten mit Screenshots, Videos und Links. Der Chatbot nutzt sie bevorzugt und zeigt die Anhänge unter der Antwort.',
     form,
+    editing ? await attachCard(editing) : null,
     h('div', { class: 'card' }, h('h2', null, `Einträge (${entries.length})`),
       entries.length ? entries.map((entry) => h('div', { class: 'item' },
         h('div', { class: 'item-q' }, entry.question,
-          entry.codes && h('span', { class: 'tag' }, entry.codes), entry.category && h('span', { class: 'tag' }, entry.category)),
+          entry.codes && h('span', { class: 'tag' }, entry.codes), entry.category && h('span', { class: 'tag' }, entry.category),
+          entry.media.length ? h('span', { class: 'tag good' }, entry.media.length === 1 ? '1 Anhang' : `${entry.media.length} Anhänge`) : null),
         h('div', { class: 'item-a', text: entry.answer }),
         h('div', { class: 'item-meta' }, 'Zuletzt geändert: ' + fmtDate(entry.updated_at)),
         h('div', { class: 'row' },
@@ -373,6 +420,55 @@ async function viewFaq() {
           confirmButton('Löschen', async () => { await api('admin/faq/' + entry.id, { method: 'DELETE' }); await viewFaq(); }))))
         : h('div', { class: 'empty' }, 'Noch keine Einträge.')));
   if (editing || preset) (preset ? answer : question).focus();
+}
+
+async function attachCard(entry) {
+  const status = await api('admin/status');
+  const note = h('div', { 'aria-live': 'polite' });
+  const files = h('input', { type: 'file', id: 'mfiles', multiple: true, accept: status.media_types.join(',') });
+  const title = h('input', { type: 'text', id: 'mtitle', maxlength: '200', placeholder: 'z. B. Prüfplan anlegen, Schritt 1' });
+  const linkTitle = h('input', { type: 'text', id: 'ltitle', maxlength: '200', placeholder: 'z. B. SAP Help: Prüfplan anlegen' });
+  const linkUrl = h('input', { type: 'text', id: 'lurl', maxlength: '1000', placeholder: 'https://…' });
+  const official = h('input', { type: 'checkbox', id: 'lofficial' });
+  const fail = (error) => note.replaceChildren(h('div', { class: 'msgline err' }, error.message));
+  const again = async (rows) => {
+    state.editFaq = entry.id;
+    await viewFaq();
+    const bad = (rows || []).filter((row) => row.status === 'fehler');
+    if (bad.length) $('view-faq').querySelector('[data-mnote]').replaceChildren(...bad.map((row) => h('div', { class: 'msgline err' }, `${row.filename}: ${row.error}`)));
+  };
+  note.setAttribute('data-mnote', '');
+  return h('div', { class: 'card' }, h('h2', null, `Anhänge zu „${entry.question}“`),
+    entry.media.length ? h('div', { class: 'table-wrap' }, h('table', null, h('tbody', null, entry.media.map((m) => h('tr', null,
+      h('td', null, h('span', { class: 'tag' + (m.kind === 'sap' ? ' good' : '') }, MEDIA_KIND[m.kind])),
+      h('td', null, m.kind === 'link' || m.kind === 'sap' ? (isWeb(m.url) ? outLink(m.url, m.title) : m.title) : h('a', { href: 'api/media/' + m.id, target: '_blank', rel: 'noopener' }, m.title)),
+      h('td', { class: 'num' }, m.size ? fmtSize(m.size) : ''),
+      h('td', { class: 'actions' }, confirmButton('Entfernen', async () => { await api('admin/medien/' + m.id, { method: 'DELETE' }); await again(); })))))))
+      : h('div', { class: 'empty' }, 'Noch keine Anhänge.'),
+    h('div', { class: 'row' },
+      h('div', { class: 'field' }, h('label', { for: 'mfiles' }, 'Screenshots, Videos, Dateien'), files,
+        h('small', null, `Bilder (.png .jpg .gif .webp), Videos (.mp4 .webm .mov), Dokumente · höchstens ${status.max_media_mb} MB je Datei`)),
+      h('div', { class: 'field' }, h('label', { for: 'mtitle' }, 'Titel (freiwillig, bei einer Datei)'), title),
+      h('div', { class: 'field' }, h('button', { class: 'btn primary', type: 'button', onclick: async (event) => {
+        if (!files.files.length) return;
+        const form = new FormData();
+        for (const file of files.files) form.append('files', file);
+        form.append('title', title.value);
+        event.target.disabled = true;
+        note.replaceChildren(h('div', { class: 'msgline' }, 'Wird hochgeladen …'));
+        try { await again(await api(`admin/faq/${entry.id}/medien`, { method: 'POST', form })); } catch (error) { fail(error); event.target.disabled = false; }
+      } }, 'Anhängen'))),
+    h('div', { class: 'row' },
+      h('div', { class: 'field' }, h('label', { for: 'ltitle' }, 'Link: Titel'), linkTitle),
+      h('div', { class: 'field' }, h('label', { for: 'lurl' }, 'Link: Adresse'), linkUrl),
+      h('div', { class: 'field check' }, h('label', { for: 'lofficial' }, official, ' Offizielle SAP-Anleitung (SAP Help)')),
+      h('div', { class: 'field' }, h('button', { class: 'btn', type: 'button', onclick: async () => {
+        try {
+          await api(`admin/faq/${entry.id}/links`, { method: 'POST', json: { title: linkTitle.value, url: linkUrl.value, official: official.checked } });
+          await again();
+        } catch (error) { fail(error); }
+      } }, 'Link hinzufügen'))),
+    note);
 }
 
 async function viewGaps() {

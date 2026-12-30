@@ -18,7 +18,8 @@ from html.parser import HTMLParser
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS docs(
   id INTEGER PRIMARY KEY, title TEXT, filename TEXT, category TEXT,
-  uploaded_at REAL, chars INTEGER, chunks INTEGER, sha TEXT);
+  uploaded_at REAL, chars INTEGER, chunks INTEGER, sha TEXT,
+  origin TEXT DEFAULT 'eigen', url TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS faq(
   id INTEGER PRIMARY KEY, question TEXT, answer TEXT, codes TEXT, category TEXT,
   created_at REAL, updated_at REAL);
@@ -33,6 +34,10 @@ CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY, session TEXT, question TEXT, answer TEXT, sources TEXT,
   found INTEGER, provider TEXT, created_at REAL, rating INTEGER DEFAULT 0,
   note TEXT DEFAULT '', resolved INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS media(
+  id INTEGER PRIMARY KEY, faq_id INTEGER, kind TEXT, title TEXT, filename TEXT, stored TEXT,
+  mime TEXT, size INTEGER, url TEXT, created_at REAL);
+CREATE INDEX IF NOT EXISTS media_faq ON media(faq_id);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 """
 
@@ -297,6 +302,10 @@ class Store:
         self.path = path
         with self.con() as con:
             con.executescript(SCHEMA)
+            have = {r["name"] for r in con.execute("PRAGMA table_info(docs)")}
+            if "origin" not in have:       # Datenbank aus der ersten Fassung
+                con.execute("ALTER TABLE docs ADD COLUMN origin TEXT DEFAULT 'eigen'")
+                con.execute("ALTER TABLE docs ADD COLUMN url TEXT DEFAULT ''")
 
     @contextmanager
     def con(self):
@@ -322,12 +331,12 @@ class Store:
 
     # -- Abschnitte
     @staticmethod
-    def _add_chunk(con, doc_id, faq_id, seq, heading, text, extra_keys=""):
+    def _add_chunk(con, doc_id, faq_id, seq, heading, text, extra_keys="", extra_text=""):
         cur = con.execute("INSERT INTO chunks(doc_id,faq_id,seq,heading,text) VALUES(?,?,?,?,?)",
                           (doc_id, faq_id, seq, heading, text))
         keys = " ".join(find_codes(f"{heading}\n{text}\n{extra_keys}"))
         con.execute("INSERT INTO chunks_fts(rowid,text,heading,keys) VALUES(?,?,?,?)",
-                    (cur.lastrowid, text, heading, keys))
+                    (cur.lastrowid, f"{text}\n{extra_text}" if extra_text else text, heading, keys))
 
     @staticmethod
     def _drop_chunks(con, where: str, value: int):
@@ -336,7 +345,8 @@ class Store:
         con.execute(f"DELETE FROM chunks WHERE {where}=?", (value,))
 
     # -- Dokumente
-    def add_document(self, filename: str, raw: bytes, category: str = "") -> dict:
+    def add_document(self, filename: str, raw: bytes, category: str = "", origin: str = "eigen",
+                     url: str = "") -> dict:
         """Nimmt eine Datei auf. Gleicher Dateiname ersetzt die ältere Fassung."""
         sha = hashlib.sha256(raw).hexdigest()
         text = extract_text(filename, raw)
@@ -347,13 +357,15 @@ class Store:
         with self.con() as con:
             old = con.execute("SELECT id, sha FROM docs WHERE filename=?", (filename,)).fetchone()
             if old and old["sha"] == sha:
+                con.execute("UPDATE docs SET category=?, origin=?, url=? WHERE id=?", (category, origin, url, old["id"]))
                 return {"id": old["id"], "filename": filename, "status": "unverändert"}
             if old:
                 self._drop_chunks(con, "doc_id", old["id"])
                 con.execute("DELETE FROM docs WHERE id=?", (old["id"],))
             cur = con.execute(
-                "INSERT INTO docs(title,filename,category,uploaded_at,chars,chunks,sha) VALUES(?,?,?,?,?,?,?)",
-                (title, filename, category, time.time(), len(text), len(chunks), sha))
+                "INSERT INTO docs(title,filename,category,uploaded_at,chars,chunks,sha,origin,url) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (title, filename, category, time.time(), len(text), len(chunks), sha, origin, url))
             for seq, (heading, body) in enumerate(chunks):
                 self._add_chunk(con, cur.lastrowid, None, seq, f"{title} › {heading}" if heading else title, body)
             return {"id": cur.lastrowid, "filename": filename, "chunks": len(chunks),
@@ -362,7 +374,7 @@ class Store:
     def list_documents(self) -> list[dict]:
         with self.con() as con:
             return [dict(r) for r in con.execute(
-                "SELECT id,title,filename,category,uploaded_at,chars,chunks FROM docs ORDER BY uploaded_at DESC")]
+                "SELECT id,title,filename,category,uploaded_at,chars,chunks,origin,url FROM docs ORDER BY uploaded_at DESC")]
 
     def delete_document(self, doc_id: int) -> bool:
         with self.con() as con:
@@ -370,6 +382,12 @@ class Store:
             return con.execute("DELETE FROM docs WHERE id=?", (doc_id,)).rowcount > 0
 
     # -- FAQ-Einträge (von Fachleuten gepflegt, haben Vorrang vor Dokumenten)
+    def _index_faq(self, con, faq_id: int):
+        row = con.execute("SELECT question,answer,codes FROM faq WHERE id=?", (faq_id,)).fetchone()
+        titles = " ".join(r["title"] for r in con.execute("SELECT title FROM media WHERE faq_id=?", (faq_id,)))
+        self._drop_chunks(con, "faq_id", faq_id)
+        self._add_chunk(con, None, faq_id, 0, row["question"], row["answer"], extra_keys=row["codes"], extra_text=titles)
+
     def save_faq(self, question: str, answer: str, codes: str = "", category: str = "",
                  faq_id: int | None = None) -> int:
         now = time.time()
@@ -380,22 +398,64 @@ class Store:
                     (question, answer, codes, category, now, faq_id)).rowcount
                 if not done:
                     raise KeyError(faq_id)
-                self._drop_chunks(con, "faq_id", faq_id)
             else:
                 faq_id = con.execute(
                     "INSERT INTO faq(question,answer,codes,category,created_at,updated_at) VALUES(?,?,?,?,?,?)",
                     (question, answer, codes, category, now, now)).lastrowid
-            self._add_chunk(con, None, faq_id, 0, question, answer, extra_keys=codes)
+            self._index_faq(con, faq_id)
         return faq_id
 
     def list_faq(self) -> list[dict]:
         with self.con() as con:
-            return [dict(r) for r in con.execute("SELECT * FROM faq ORDER BY updated_at DESC")]
+            entries = [dict(r) for r in con.execute("SELECT * FROM faq ORDER BY updated_at DESC")]
+        media = self.media_of([e["id"] for e in entries])
+        for entry in entries:
+            entry["media"] = [m for m in media if m["faq_id"] == entry["id"]]
+        return entries
 
-    def delete_faq(self, faq_id: int) -> bool:
+    def delete_faq(self, faq_id: int) -> list[str] | None:
+        """Löscht den Eintrag samt Anhängen. Gibt die Namen der zu löschenden Dateien zurück, None = gab es nicht."""
         with self.con() as con:
+            stored = [r["stored"] for r in con.execute("SELECT stored FROM media WHERE faq_id=? AND stored<>''", (faq_id,))]
+            con.execute("DELETE FROM media WHERE faq_id=?", (faq_id,))
             self._drop_chunks(con, "faq_id", faq_id)
-            return con.execute("DELETE FROM faq WHERE id=?", (faq_id,)).rowcount > 0
+            return stored if con.execute("DELETE FROM faq WHERE id=?", (faq_id,)).rowcount else None
+
+    # -- Anhänge eines FAQ-Eintrags: Screenshots, Videos, Dateien, Links
+    def add_media(self, faq_id: int, kind: str, title: str, filename: str = "", stored: str = "",
+                  mime: str = "", size: int = 0, url: str = "") -> int:
+        with self.con() as con:
+            if not con.execute("SELECT 1 FROM faq WHERE id=?", (faq_id,)).fetchone():
+                raise KeyError(faq_id)
+            media_id = con.execute(
+                "INSERT INTO media(faq_id,kind,title,filename,stored,mime,size,url,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (faq_id, kind, title, filename, stored, mime, size, url, time.time())).lastrowid
+            self._index_faq(con, faq_id)
+            return media_id
+
+    def media_of(self, faq_ids: list[int]) -> list[dict]:
+        if not faq_ids:
+            return []
+        marks = ",".join("?" * len(faq_ids))
+        with self.con() as con:
+            return [dict(r) for r in con.execute(
+                f"SELECT id,faq_id,kind,title,filename,mime,size,url FROM media WHERE faq_id IN ({marks}) ORDER BY id",
+                faq_ids)]
+
+    def media(self, media_id: int) -> dict | None:
+        with self.con() as con:
+            row = con.execute("SELECT * FROM media WHERE id=?", (media_id,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_media(self, media_id: int) -> str | None:
+        """Gibt den Namen der abgelegten Datei zurück ('' bei Links), None = gab es nicht."""
+        with self.con() as con:
+            row = con.execute("SELECT faq_id, stored FROM media WHERE id=?", (media_id,)).fetchone()
+            if not row:
+                return None
+            con.execute("DELETE FROM media WHERE id=?", (media_id,))
+            self._index_faq(con, row["faq_id"])
+            return row["stored"] or ""
 
     def chunk(self, chunk_id: int) -> dict | None:
         with self.con() as con:
@@ -406,7 +466,7 @@ class Store:
         with self.con() as con:
             one = lambda sql: con.execute(sql).fetchone()[0]
             return {"docs": one("SELECT COUNT(*) FROM docs"), "faq": one("SELECT COUNT(*) FROM faq"),
-                    "chunks": one("SELECT COUNT(*) FROM chunks"),
+                    "chunks": one("SELECT COUNT(*) FROM chunks"), "media": one("SELECT COUNT(*) FROM media"),
                     "questions": one("SELECT COUNT(*) FROM messages"),
                     "open_gaps": one("SELECT COUNT(*) FROM messages WHERE resolved=0 AND (found=0 OR rating<0)")}
 
@@ -427,15 +487,15 @@ class Store:
         with self.con() as con:
             try:
                 rows = con.execute(
-                    "SELECT c.id,c.doc_id,c.faq_id,c.heading,c.text,f.keys, "
+                    "SELECT c.id,c.doc_id,c.faq_id,c.heading,c.text,f.text AS indexed,f.keys,d.origin,d.url, "
                     "bm25(chunks_fts, 1.0, 3.0, 12.0) AS rank "
-                    "FROM chunks_fts f JOIN chunks c ON c.id=f.rowid "
+                    "FROM chunks_fts f JOIN chunks c ON c.id=f.rowid LEFT JOIN docs d ON d.id=c.doc_id "
                     "WHERE chunks_fts MATCH ? ORDER BY rank LIMIT 40", (" OR ".join(parts),)).fetchall()
             except sqlite3.OperationalError:
                 return []
         hits = []
         for row in rows:
-            body = fold(f"{row['heading']} {row['text']}")
+            body = fold(f"{row['heading']} {row['indexed']}")
             keys = (row["keys"] or "").split()
             code_hit = any(c in keys for c in codes)
             matched = [t for t in words if t in body]
@@ -450,13 +510,20 @@ class Store:
                      + (1.5 if row["faq_id"] else 0.0) + 1.0 * len(unique))
             hits.append({"id": row["id"], "doc_id": row["doc_id"], "faq_id": row["faq_id"],
                          "heading": row["heading"], "text": row["text"], "score": round(score, 3),
-                         "kind": "faq" if row["faq_id"] else "doc", "code_hit": code_hit})
+                         "kind": "faq" if row["faq_id"] else "sap" if row["origin"] == "sap" else "doc",
+                         "url": row["url"] or "", "code_hit": code_hit})
         hits.sort(key=lambda h: -h["score"])
         if codes and any(h["code_hit"] for h in hits):
             hits = [h for h in hits if h["code_hit"]] + [h for h in hits if not h["code_hit"]][:2]
         if hits:
+            # Schwache Treffer fallen weg. SAP-Dokumentation und eigene Quellen werden je für sich
+            # bewertet, damit ein starker eigener Eintrag die SAP-Fundstelle nicht verdrängt (und umgekehrt).
+            group = lambda h: "sap" if h["kind"] == "sap" else "eigen"
+            tops: dict[str, float] = {}
+            for hit in hits:
+                tops.setdefault(group(hit), hit["score"])
             best = hits[0]["score"]
-            hits = [h for h in hits if h["score"] >= best * 0.45]
+            hits = [h for h in hits if h["score"] >= tops[group(h)] * 0.45 and tops[group(h)] >= best * 0.25]
         return hits[:limit]
 
     # -- Fragenprotokoll und Rückmeldungen
