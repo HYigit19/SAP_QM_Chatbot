@@ -1,0 +1,6 @@
+# Eingang: nimmt Anfragen aus dem Firmennetz an und reicht sie an den Chatbot weiter.
+:8080 {
+	reverse_proxy chatbot:8000 {
+		flush_interval -1
+	}
+}

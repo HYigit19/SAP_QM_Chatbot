@@ -1,0 +1,52 @@
+# Komplett isolierter Betrieb: Chatbot und Sprachmodell hängen nur an einem internen Netz
+# ohne Weg ins Internet. Erreichbar ist allein der Eingang auf Port 8080.
+#
+#   Start:  docker compose up -d
+#   Zuvor einmalig das Modell laden:  ./modell-laden.sh
+services:
+  eingang:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    networks: [zugang, intern]
+    depends_on: [chatbot]
+
+  chatbot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      LLM_PROVIDER: lokal
+      LOCAL_URL: http://modell:11434/v1
+    volumes:
+      - wissen:/data
+    networks: [intern]
+    depends_on: [modell]
+
+  modell:
+    image: ollama/ollama
+    restart: unless-stopped
+    volumes:
+      - modelle:/root/.ollama
+    networks: [intern]
+    # Mit NVIDIA-Grafikkarte die folgenden Zeilen einkommentieren:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+networks:
+  zugang: {}
+  intern:
+    internal: true      # kein Weg nach draußen
+
+volumes:
+  wissen: {}
+  modelle:
+    name: sapchat_modelle

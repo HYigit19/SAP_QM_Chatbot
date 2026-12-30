@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAP Wissens-Chatbot</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 4v-4A2.5 2.5 0 0 1 4 13.5z' fill='%230f5fa8'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 4v-4h0A2.5 2.5 0 0 1 4 13.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 8h8M8 11.5h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+    <div>
+      <div class="brand-name">SAP Wissens-Chatbot</div>
+      <div class="brand-sub" id="org"></div>
+    </div>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="Bereiche"></nav>
+  <div class="top-right">
+    <span class="pill" id="model-pill" hidden></span>
+    <button class="btn ghost" id="login-btn" type="button">Fachteam-Anmeldung</button>
+  </div>
+</header>
+
+<main id="main">
+  <section id="view-chat" class="view">
+    <div class="chat-scroll" id="chat-scroll">
+      <div class="chat-col" id="messages" aria-live="polite"></div>
+    </div>
+    <form class="composer" id="composer" autocomplete="off">
+      <div class="chat-col composer-row">
+        <label class="sr" for="question">Frage oder Fehlernummer</label>
+        <textarea id="question" rows="1" maxlength="4000" placeholder="Frage stellen oder Fehlernummer eingeben, z. B. ZQM 012"></textarea>
+        <button class="btn primary" id="send" type="submit">Senden</button>
+      </div>
+      <div class="chat-col hint">Antworten stammen aus der Wissensbasis und nennen ihre Quellen. Enter sendet, Umschalt+Enter macht eine neue Zeile.</div>
+    </form>
+  </section>
+
+  <section id="view-docs" class="view page" hidden></section>
+  <section id="view-faq" class="view page" hidden></section>
+  <section id="view-gaps" class="view page" hidden></section>
+  <section id="view-system" class="view page" hidden></section>
+</main>
+
+<dialog id="dialog"><div id="dialog-body"></div></dialog>
+<script src="static/app.js"></script>
+</body>
+</html>

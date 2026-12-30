@@ -1,0 +1,17 @@
+# Betrieb mit Claude (Amazon Bedrock oder Anthropic). Die Dokumente bleiben auf dem Server;
+# je Frage gehen die Frage und die gefundenen Textstellen verschlüsselt an den Anbieter.
+#
+#   Start:  docker compose -f docker-compose.claude.yml up -d
+#   In .env: LLM_PROVIDER=bedrock oder anthropic und die Zugangsdaten dazu.
+services:
+  chatbot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "${PORT:-8080}:8000"
+    volumes:
+      - wissen:/data
+
+volumes:
+  wissen: {}
