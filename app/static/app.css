@@ -168,3 +168,51 @@ dialog:has(.shot-full) { width: min(1100px, calc(100vw - 24px)); }
 .videos video { display: block; width: 100%; max-height: 420px; background: #000; border-radius: 8px; }
 .videos figcaption { font-size: 13.5px; color: var(--muted); margin-top: 4px; }
 .card .table-wrap + .row { margin-top: 16px; }
+
+/* ---------- Neues Design: blaue Seitenleiste, Karten mit weichem Schatten (hell) ---------- */
+:root {
+  --bg: #f3f6fc; --surface: #ffffff; --fg: #0b1530; --muted: #5a6478; --border: #dbe3f2;
+  --primary: #0851fd; --primary-hover: #0646db; --on-primary: #ffffff; --ring: #0851fd;
+  --chip: #e6eeff; --user: #e6eeff; --good: #1b7548; --warn: #8a5a00; --bad: #b3261e;
+  --good-bg: #e5f4ec; --warn-bg: #fff3d6; --bad-bg: #fde9e7; --radius: 18px;
+  --shadow: 0 10px 30px rgba(11, 21, 48, 0.07);
+  --font: "Poppins", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+}
+body { font: 15px/1.55 var(--font); }
+.top { background: linear-gradient(180deg, #0851fd 0%, #0a44d6 50%, #0a2a8c 100%); color: #fff; border-bottom: 0;
+  box-shadow: 0 18px 40px rgba(8, 81, 253, 0.28); margin: 10px 10px 0; border-radius: 18px; }
+.top :focus-visible { outline-color: #fff; }
+.top .logo { color: #fff; } .top .brand-sub { color: rgba(255, 255, 255, 0.9); }
+.top .tab { color: rgba(255, 255, 255, 0.93); font-weight: 500; }
+.top .tab:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.top .tab[aria-current="page"] { background: rgba(255, 255, 255, 0.17); color: #fff; font-weight: 600; }
+.top .tab .count { background: #fff; color: var(--bad); }
+.top .pill { color: #fff; border-color: rgba(255, 255, 255, 0.45); }
+.top .btn.ghost { color: #fff; border-color: rgba(255, 255, 255, 0.5); }
+.top .btn.ghost:hover { background: rgba(255, 255, 255, 0.12); border-color: #fff; }
+.demo-flag { font-size: 13px; line-height: 1.45; background: rgba(255, 255, 255, 0.14); border-radius: 12px; padding: 10px 12px; }
+.demo-flag a { color: #fff; font-weight: 600; }
+.btn { border-radius: 12px; }
+.btn.primary { box-shadow: 0 8px 18px rgba(8, 81, 253, 0.26); }
+.card, .stat, .media-sec, .msg.bot .bubble { border: 0; box-shadow: var(--shadow); }
+.msg.bot .bubble { border-radius: 6px 18px 18px 18px; padding: 16px 20px; }
+.msg.user .bubble { border-radius: 18px 18px 6px 18px; }
+.media-sec { border-radius: 18px; }
+.example { border-color: transparent; border-radius: 14px; box-shadow: var(--shadow); }
+.composer { background: transparent; border-top: 0; }
+#question { border-color: transparent; border-radius: 14px; box-shadow: var(--shadow); padding: 12px 16px; }
+textarea, input[type=text], input[type=password], select { border-radius: 12px; }
+.welcome h1, .page h1 { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; }
+th { background: #f6f8fd; }
+@media (min-width: 901px) {
+  body { flex-direction: row; }
+  .top { flex-direction: column; align-items: stretch; flex-wrap: nowrap; width: 264px; flex: none; margin: 14px 0 14px 14px;
+    border-radius: 24px; padding: 26px 0 20px; gap: 24px; overflow-y: auto; }
+  .top .brand { padding: 0 24px; }
+  .top .tabs { flex-direction: column; flex: 0 0 auto; gap: 4px; }
+  .top .tab { text-align: left; border-left: 4px solid transparent; border-radius: 0 12px 12px 0; margin-right: 14px; padding: 12px 20px; }
+  .top .tab[aria-current="page"] { border-left-color: #fff; }
+  .top .top-right { margin: auto 0 0; flex-direction: column; align-items: stretch; padding: 0 16px; gap: 10px; }
+  .top .pill { text-align: center; white-space: normal; }
+  main { min-width: 0; }
+}
